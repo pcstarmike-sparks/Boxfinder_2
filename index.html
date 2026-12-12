@@ -1,0 +1,321 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <meta name="theme-color" content="#0f172a" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="BoxScan AI" />
+  <title>BoxScan AI — Private Local Box & Item Scanner</title>
+  <link rel="manifest" href="manifest.json" />
+  <style>
+    :root {
+      --bg: #0b1120;
+      --card: #111827;
+      --card-2: #1e293b;
+      --text: #f8fafc;
+      --muted: #94a3b8;
+      --accent: #38bdf8;
+      --ok: #22c55e;
+      --warn: #f59e0b;
+      --danger: #ef4444;
+      --border: #263349;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      line-height: 1.45;
+      padding: 16px;
+    }
+    .wrap { max-width: 820px; margin: 0 auto; }
+    .card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 16px;
+      margin-bottom: 14px;
+    }
+    h1 { margin: 0 0 6px; font-size: 1.35rem; }
+    p.muted { margin: 0; color: var(--muted); font-size: 0.92rem; }
+    .row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+    button, select, input {
+      background: var(--card-2);
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+      padding: 10px 12px;
+      font-size: 0.92rem;
+    }
+    button { cursor: pointer; font-weight: 600; }
+    button.primary { background: var(--accent); color: #06131f; border-color: var(--accent); }
+    button.ok { background: var(--ok); color: #052e16; border-color: var(--ok); }
+    button.warn { background: var(--warn); color: #271700; border-color: var(--warn); }
+    button.danger { background: var(--danger); color: #fff; border-color: var(--danger); }
+    video, img.preview {
+      width: 100%;
+      max-height: 320px;
+      object-fit: cover;
+      border-radius: 12px;
+      background: #020617;
+      border: 1px solid var(--border);
+      margin-top: 10px;
+    }
+    .list-item {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+      padding: 10px 12px;
+      background: var(--card-2);
+      border-radius: 10px;
+      margin-top: 8px;
+    }
+    .badge {
+      display: inline-block;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-size: 0.78rem;
+      font-weight: 700;
+      background: #0f172a;
+      color: var(--accent);
+      margin-left: 6px;
+    }
+    .small { font-size: 0.82rem; color: var(--muted); }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="card">
+      <h1>BoxScan AI <span class="badge">100% Local Private Storage</span></h1>
+      <p class="muted">All boxes, items, and triage decisions stay on your device in local storage. Export a JSON backup anytime to share only with people you choose.</p>
+      <div class="row">
+        <button class="primary" id="btnStartCam">Start Live Camera</button>
+        <button id="btnStopCam">Stop Camera</button>
+        <button class="warn" id="btnSnap">Capture Frame / Photo</button>
+        <button id="btnSpeakToggle">Voice: ON</button>
+      </div>
+      <video id="video" playsinline autoplay muted></video>
+      <input type="file" id="photoInput" accept="image/*" capture="environment" style="display:none;" />
+      <img id="snapshotImg" class="preview" alt="Captured item preview" style="display:none;" />
+    </div>
+
+    <div class="card">
+      <h2 style="margin:0 0 8px; font-size:1.08rem;">Active Box & Quick Batch / Item Entry</h2>
+      <div class="row">
+        <select id="boxSelect"></select>
+        <input type="text" id="newBoxName" placeholder="New box name (e.g., Box 01 - Garage)" />
+        <button class="ok" id="btnAddBox">+ Add Box</button>
+      </div>
+      <div class="row">
+        <input type="text" id="itemName" placeholder="Item name or pre-made QR/barcode ID" style="flex:1; min-width:200px;" />
+        <select id="triageSelect">
+          <option value="Keep">Keep</option>
+          <option value="Donate">Donate</option>
+          <option value="Eliminate">Eliminate</option>
+        </select>
+        <button class="primary" id="btnAddItem">Save Item</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
+        <h2 style="margin:0; font-size:1.08rem;">Saved Items (<span id="itemCount">0</span>)</h2>
+        <div class="row" style="margin:0;">
+          <button id="btnExportJson">Export Private Backup (.json)</button>
+          <button id="btnImportTrigger">Import Backup</button>
+          <input type="file" id="importJsonInput" accept="application/json" style="display:none;" />
+        </div>
+      </div>
+      <div id="itemsList"></div>
+    </div>
+  </div>
+
+  <script>
+    const STORAGE_KEY = "boxscan_ai_private_store_v1";
+    let state = {
+      boxes: ["Box 01 - General", "Box 02 - Declutter"],
+      activeBox: "Box 01 - General",
+      items: [],
+      voiceEnabled: true
+    };
+    let stream = null;
+
+    function loadState() {
+      try {
+        const raw = localStorage.getItem(STORAGE_KEY);
+        if (raw) state = { ...state, ...JSON.parse(raw) };
+      } catch (e) {}
+    }
+
+    function saveState() {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
+      render();
+    }
+
+    function speak(text) {
+      if (!state.voiceEnabled || !("speechSynthesis" in window)) return;
+      window.speechSynthesis.cancel();
+      const utter = new SpeechSynthesisUtterance(text);
+      window.speechSynthesis.speak(utter);
+    }
+
+    async function startCamera() {
+      try {
+        stopCamera();
+        stream = await navigator.mediaDevices.getUserMedia({
+          video: { facingMode: { ideal: "environment" } },
+          audio: false
+        });
+        const video = document.getElementById("video");
+        video.srcObject = stream;
+        speak("Camera active");
+      } catch (err) {
+        alert("Live camera blocked or unavailable in this frame. Use 'Capture Frame / Photo' instead.");
+      }
+    }
+
+    function stopCamera() {
+      if (stream) {
+        stream.getTracks().forEach(t => t.stop());
+        stream = null;
+      }
+    }
+
+    function captureFrame() {
+      const video = document.getElementById("video");
+      const img = document.getElementById("snapshotImg");
+      if (stream && video.videoWidth > 0) {
+        const canvas = document.createElement("canvas");
+        canvas.width = video.videoWidth;
+        canvas.height = video.videoHeight;
+        canvas.getContext("2d").drawImage(video, 0, 0);
+        img.src = canvas.toDataURL("image/jpeg", 0.8);
+        img.style.display = "block";
+        speak("Frame captured. Enter item name to save.");
+      } else {
+        document.getElementById("photoInput").click();
+      }
+    }
+
+    function render() {
+      const boxSelect = document.getElementById("boxSelect");
+      boxSelect.innerHTML = state.boxes.map(b =>
+        `<option value="${b.replace(/"/g, "&quot;")}" ${b === state.activeBox ? "selected" : ""}>${b}</option>`
+      ).join("");
+
+      document.getElementById("btnSpeakToggle").textContent = `Voice: ${state.voiceEnabled ? "ON" : "OFF"}`;
+      document.getElementById("itemCount").textContent = state.items.length;
+
+      const list = document.getElementById("itemsList");
+      if (!state.items.length) {
+        list.innerHTML = `<p class="small" style="margin-top:10px;">No items logged yet. Add an item above or capture a photo.</p>`;
+        return;
+      }
+
+      list.innerHTML = state.items.slice().reverse().map(item => `
+        <div class="list-item">
+          <div>
+            <strong>${item.name}</strong>
+            <span class="badge">${item.triage}</span>
+            <div class="small">${item.box} • ${new Date(item.createdAt).toLocaleString()}</div>
+          </div>
+          <button class="danger" onclick="deleteItem('${item.id}')">Remove</button>
+        </div>
+      `).join("");
+    }
+
+    window.deleteItem = function(id) {
+      state.items = state.items.filter(i => i.id !== id);
+      saveState();
+    };
+
+    document.getElementById("btnStartCam").onclick = startCamera;
+    document.getElementById("btnStopCam").onclick = stopCamera;
+    document.getElementById("btnSnap").onclick = captureFrame;
+    document.getElementById("photoInput").onchange = (e) => {
+      const file = e.target.files && e.target.files[0];
+      if (!file) return;
+      const img = document.getElementById("snapshotImg");
+      img.src = URL.createObjectURL(file);
+      img.style.display = "block";
+      speak("Photo ready. Enter item name to save.");
+    };
+
+    document.getElementById("btnSpeakToggle").onclick = () => {
+      state.voiceEnabled = !state.voiceEnabled;
+      saveState();
+    };
+
+    document.getElementById("boxSelect").onchange = (e) => {
+      state.activeBox = e.target.value;
+      saveState();
+    };
+
+    document.getElementById("btnAddBox").onclick = () => {
+      const input = document.getElementById("newBoxName");
+      const name = input.value.trim();
+      if (!name) return;
+      if (!state.boxes.includes(name)) state.boxes.push(name);
+      state.activeBox = name;
+      input.value = "";
+      saveState();
+      speak(`Active box set to ${name}`);
+    };
+
+    document.getElementById("btnAddItem").onclick = () => {
+      const input = document.getElementById("itemName");
+      const name = input.value.trim();
+      if (!name) return;
+      const triage = document.getElementById("triageSelect").value;
+      state.items.push({
+        id: crypto.randomUUID ? crypto.randomUUID() : String(Date.now()),
+        name,
+        triage,
+        box: state.activeBox,
+        createdAt: Date.now()
+      });
+      input.value = "";
+      saveState();
+      speak(`Saved ${name} as ${triage} in ${state.activeBox}`);
+    };
+
+    document.getElementById("btnExportJson").onclick = () => {
+      const blob = new Blob([JSON.stringify(state, null, 2)], { type: "application/json" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = `boxscan-private-backup-${new Date().toISOString().slice(0,10)}.json`;
+      a.click();
+      URL.revokeObjectURL(url);
+    };
+
+    document.getElementById("btnImportTrigger").onclick = () => {
+      document.getElementById("importJsonInput").click();
+    };
+
+    document.getElementById("importJsonInput").onchange = (e) => {
+      const file = e.target.files && e.target.files[0];
+      if (!file) return;
+      const reader = new FileReader();
+      reader.onload = () => {
+        try {
+          const parsed = JSON.parse(reader.result);
+          state = { ...state, ...parsed };
+          saveState();
+          speak("Private backup imported");
+        } catch (err) {
+          alert("Could not import file. Please select a valid BoxScan JSON backup.");
+        }
+      };
+      reader.readAsText(file);
+    };
+
+    loadState();
+    render();
+  </script>
+</body>
+</html>
