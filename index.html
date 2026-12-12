@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#0b1120" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-  <title>BoxScan AI — Full Scanner & Batch Triage</title>
+  <title>BoxScan AI — Auto AI Scanner & Batch Triage</title>
   <style>
     :root {
       --bg: #0b1120;
@@ -150,7 +150,7 @@
       <div class="top-bar">
         <div>
           <h1>BoxScan AI</h1>
-          <p class="muted">Live camera, COCO-SSD AI detection, batch & manual tagging, voice readout, and local storage.</p>
+          <p class="muted">Automatic COCO-SSD object detection, batch & manual tagging, voice readout, and local storage.</p>
         </div>
         <div style="display:flex; gap:8px; flex-wrap:wrap;">
           <span id="aiStatusBadge" class="pill loading">AI Model: Loading...</span>
@@ -161,7 +161,7 @@
       <div class="row">
         <button class="primary" id="btnStartCam">Start Live Camera</button>
         <button id="btnStopCam">Stop Camera</button>
-        <button class="ok" id="btnAutoToggle">Live AI Detect: OFF</button>
+        <button class="ok" id="btnAutoToggle">Live AI Detect: AUTO ON</button>
         <button class="warn" id="btnSnapBatch">Snap Frame for Batch / Pin</button>
         <button id="btnPhotoPick">Pick / Snap Photo</button>
       </div>
@@ -175,15 +175,15 @@
       <div id="liveChips" class="chips"></div>
 
       <div id="snapWrap" class="snap-wrap">
-        <div class="small">Captured frame ready. Click any item in the image to pin/name it, or type a name below and add to batch/box.</div>
+        <div class="small">Captured frame ready. Tap the image to name/pin an item, or enter a name below.</div>
         <img id="snapImg" alt="Captured batch frame" />
       </div>
 
-      <div id="statusLine" class="status-line">Ready. Click "Start Live Camera" or "Pick / Snap Photo".</div>
+      <div id="statusLine" class="status-line">Loading AI model automatically...</div>
     </div>
 
     <div class="card">
-      <h2>Active Box, Pre-Made Sticker / Item & Batch Queue</h2>
+      <h2>Active Box, Sticker / Item Entry & Batch Queue</h2>
       <div class="row">
         <select id="boxSelect"></select>
         <input type="text" id="newBoxName" placeholder="New box name (e.g., Box 03 - Tools)" />
@@ -191,8 +191,8 @@
       </div>
 
       <div class="row">
-        <input type="text" id="itemNameInput" placeholder="Item name or pre-made QR/barcode ID" style="flex:1; min-width:200px;" />
-        <input type="text" id="stickerIdInput" placeholder="Optional pre-made sticker/barcode ID" style="width:210px;" />
+        <input type="text" id="itemNameInput" placeholder="Item name" style="flex:1; min-width:180px;" />
+        <input type="text" id="stickerIdInput" placeholder="Pre-made sticker / barcode ID" style="width:210px;" />
         <select id="triageSelect">
           <option value="Keep">Keep</option>
           <option value="Donate">Donate</option>
@@ -227,12 +227,12 @@
     </div>
   </div>
 
-  <!-- TensorFlow.js & COCO-SSD (loaded non-blocking; app works even if CDN is blocked) -->
-  <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.20.0/dist/tf.min.js" async onload="initCocoModel()" onerror="markAiUnavailable('TensorFlow.js script failed to load')"></script>
-  <script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/coco-ssd@2.2.3/dist/coco-ssd.min.js" async onload="initCocoModel()" onerror="markAiUnavailable('COCO-SSD script failed to load')"></script>
+  <!-- TensorFlow.js & COCO-SSD -->
+  <script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@4.20.0/dist/tf.min.js" onerror="markAiUnavailable('Could not load TensorFlow.js script')"></script>
+  <script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/coco-ssd@2.2.3/dist/coco-ssd.min.js" onerror="markAiUnavailable('Could not load COCO-SSD script')"></script>
 
   <script>
-    const STORAGE_KEY = "boxscan_ai_full_v1";
+    const STORAGE_KEY = "boxscan_ai_auto_v1";
     let state = {
       boxes: ["Box 01 - Keep", "Box 02 - Declutter"],
       activeBox: "Box 01 - Keep",
@@ -243,7 +243,8 @@
     let stream = null;
     let model = null;
     let aiReady = false;
-    let liveDetectEnabled = false;
+    let aiInitStarted = false;
+    let liveDetectEnabled = true;
     let detectLoopId = null;
     let lastSpokenText = "";
     let lastSpokenAt = 0;
@@ -278,31 +279,61 @@
       aiBadge.textContent = label;
     }
 
+    function updateAutoButtonLabel() {
+      const btn = document.getElementById("btnAutoToggle");
+      if (!aiReady) {
+        btn.textContent = liveDetectEnabled ? "Live AI Detect: AUTO ON" : "Live AI Detect: OFF";
+      } else {
+        btn.textContent = liveDetectEnabled ? "Live AI Detect: ON" : "Live AI Detect: OFF";
+      }
+    }
+
     function markAiUnavailable(reason) {
       aiReady = false;
       liveDetectEnabled = false;
-      document.getElementById("btnAutoToggle").textContent = "Live AI Detect: OFF";
-      setAiBadge("fallback", "AI Unavailable — Manual Tagging Ready");
-      setStatus(`${reason}. You can still use live camera, photo snap, batch queue, and manual item names.`);
+      updateAutoButtonLabel();
+      setAiBadge("fallback", "AI Unavailable — Manual Ready");
+      setStatus(`${reason}. Manual item entry, photo snap, batching, and voice still work.`);
     }
 
     async function initCocoModel() {
-      if (aiReady || model) return;
-      if (typeof tf === "undefined" || typeof cocoSsd === "undefined") return;
+      if (aiReady || aiInitStarted) return;
+      aiInitStarted = true;
       try {
         setAiBadge("loading", "AI Model: Initializing...");
+        setStatus("Initializing TensorFlow.js and COCO-SSD...");
         await tf.ready();
+        if (tf.getBackend() !== "webgl") {
+          try {
+            await tf.setBackend("cpu");
+            await tf.ready();
+          } catch (_) {}
+        }
         model = await cocoSsd.load({ base: "lite_mobilenet_v2" });
         aiReady = true;
         liveDetectEnabled = true;
-        document.getElementById("btnAutoToggle").textContent = "Live AI Detect: ON";
-        setAiBadge("ready", "AI Model: Ready (COCO-SSD)");
-        setStatus("AI object model loaded and Live AI Detect is ON.");
+        updateAutoButtonLabel();
+        setAiBadge("ready", "AI Model: Ready (Auto ON)");
+        setStatus("AI model ready and automatic live detection is ON.");
         if (stream) {
           runDetectionLoop();
         }
       } catch (err) {
-        markAiUnavailable("AI model failed to initialize");
+        const detail = err && err.message ? ` (${err.message})` : "";
+        markAiUnavailable(`AI model failed to initialize${detail}`);
+      }
+    }
+
+    function waitForScriptsAndInit(attempts = 0) {
+      if (aiReady || aiInitStarted) return;
+      if (typeof tf !== "undefined" && typeof cocoSsd !== "undefined") {
+        initCocoModel();
+        return;
+      }
+      if (attempts < 40) {
+        setTimeout(() => waitForScriptsAndInit(attempts + 1), 250);
+      } else {
+        markAiUnavailable("AI scripts took too long to load or were blocked");
       }
     }
 
@@ -369,7 +400,7 @@
           stream = await navigator.mediaDevices.getUserMedia(constraints);
           videoEl.srcObject = stream;
           await videoEl.play().catch(() => {});
-          setStatus("Live camera active.");
+          setStatus(liveDetectEnabled && aiReady ? "Live camera active — AI scanning automatically." : "Live camera active.");
           speak("Live camera started", true);
           if (liveDetectEnabled && aiReady && model) {
             runDetectionLoop();
@@ -401,12 +432,11 @@
     }
 
     async function runDetectionLoop() {
-      if (!liveDetectEnabled) {
+      if (!liveDetectEnabled || !stream) {
         clearOverlay();
         return;
       }
       if (!aiReady || !model) {
-        setStatus("Waiting for AI model to finish loading...");
         detectLoopId = requestAnimationFrame(runDetectionLoop);
         return;
       }
@@ -468,7 +498,7 @@
       canvas.getContext("2d").drawImage(videoEl, 0, 0);
       snapImg.src = canvas.toDataURL("image/jpeg", 0.85);
       snapWrap.style.display = "block";
-      setStatus("Frame snapped. Click on an object in the image to name/pin it, or type a name below.");
+      setStatus("Frame captured. Tap the image to name/pin an item, or enter a name below.");
       speak("Frame captured", true);
 
       if (aiReady && model) {
@@ -518,6 +548,7 @@
         `<option value="${b.replace(/"/g, "&quot;")}" ${b === state.activeBox ? "selected" : ""}>${b}</option>`
       ).join("");
 
+      updateAutoButtonLabel();
       document.getElementById("btnVoiceToggle").textContent = `Voice: ${state.voiceEnabled ? "ON" : "OFF"}`;
       document.getElementById("savedCount").textContent = state.items.length;
 
@@ -546,18 +577,21 @@
     };
     document.getElementById("btnAutoToggle").onclick = () => {
       if (!aiReady || !model) {
-        setStatus("AI model is not ready yet. Check the AI Model badge at the top.");
+        liveDetectEnabled = !liveDetectEnabled;
+        updateAutoButtonLabel();
+        setStatus(liveDetectEnabled ? "Auto AI will start as soon as the model finishes loading." : "Auto AI paused while loading.");
         return;
       }
       liveDetectEnabled = !liveDetectEnabled;
-      document.getElementById("btnAutoToggle").textContent = `Live AI Detect: ${liveDetectEnabled ? "ON" : "OFF"}`;
+      updateAutoButtonLabel();
       if (liveDetectEnabled) {
-        if (!stream) startCamera();
-        runDetectionLoop();
+        if (stream) runDetectionLoop();
         speak("Live AI detection enabled", true);
+        setStatus("Live AI detection is ON.");
       } else {
         clearOverlay();
         speak("Live AI detection paused", true);
+        setStatus("Live AI detection is OFF.");
       }
     };
     document.getElementById("btnSnapBatch").onclick = snapFrameForBatch;
@@ -569,7 +603,7 @@
       const url = URL.createObjectURL(file);
       snapImg.onload = async () => {
         snapWrap.style.display = "block";
-        setStatus("Photo loaded. Click an item in the image to pin/name it, or enter a name below.");
+        setStatus("Photo loaded. Tap the image to name/pin an item, or enter a name below.");
         if (aiReady && model) {
           try {
             const preds = await model.detect(snapImg, 8, 0.45);
@@ -690,7 +724,7 @@
     loadState();
     renderAll();
     renderBatch();
-    setTimeout(initCocoModel, 100);
+    waitForScriptsAndInit();
   </script>
 </body>
 </html>
