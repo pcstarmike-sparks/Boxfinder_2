@@ -294,8 +294,13 @@
         await tf.ready();
         model = await cocoSsd.load({ base: "lite_mobilenet_v2" });
         aiReady = true;
+        liveDetectEnabled = true;
+        document.getElementById("btnAutoToggle").textContent = "Live AI Detect: ON";
         setAiBadge("ready", "AI Model: Ready (COCO-SSD)");
-        setStatus("AI object model loaded and ready.");
+        setStatus("AI object model loaded and Live AI Detect is ON.");
+        if (stream) {
+          runDetectionLoop();
+        }
       } catch (err) {
         markAiUnavailable("AI model failed to initialize");
       }
@@ -366,6 +371,9 @@
           await videoEl.play().catch(() => {});
           setStatus("Live camera active.");
           speak("Live camera started", true);
+          if (liveDetectEnabled && aiReady && model) {
+            runDetectionLoop();
+          }
           return;
         } catch (err) {}
       }
@@ -373,8 +381,6 @@
     }
 
     function stopCamera() {
-      liveDetectEnabled = false;
-      document.getElementById("btnAutoToggle").textContent = "Live AI Detect: OFF";
       if (detectLoopId) {
         cancelAnimationFrame(detectLoopId);
         detectLoopId = null;
