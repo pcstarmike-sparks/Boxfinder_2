@@ -6,7 +6,7 @@
   <meta name="theme-color" content="#0b1120" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
-  <title>BoxScan AI — Auto AI Scanner & Batch Triage</title>
+  <title>BoxScan AI — Live & Photo AI Scanner</title>
   <style>
     :root {
       --bg: #0b1120;
@@ -100,16 +100,21 @@
       position: relative;
       margin-top: 10px;
       display: none;
+      background: #0f172a;
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 12px;
     }
     .snap-wrap img {
       display: block;
       width: 100%;
       max-height: 340px;
       object-fit: contain;
-      border-radius: 12px;
+      border-radius: 10px;
       background: #020617;
       border: 1px solid var(--border);
       cursor: crosshair;
+      margin-top: 8px;
     }
     .chips { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 10px; }
     .chip {
@@ -150,7 +155,7 @@
       <div class="top-bar">
         <div>
           <h1>BoxScan AI</h1>
-          <p class="muted">Automatic COCO-SSD object detection, batch & manual tagging, voice readout, and local storage.</p>
+          <p class="muted">Live & photo AI object detection, batch & manual tagging, voice readout, and local storage.</p>
         </div>
         <div style="display:flex; gap:8px; flex-wrap:wrap;">
           <span id="aiStatusBadge" class="pill loading">AI Model: Loading...</span>
@@ -175,8 +180,12 @@
       <div id="liveChips" class="chips"></div>
 
       <div id="snapWrap" class="snap-wrap">
-        <div class="small">Captured frame ready. Tap the image to name/pin an item, or enter a name below.</div>
+        <div class="top-bar">
+          <span class="small">Captured photo ready. Tap "Run AI on Photo", tap the image to name an item, or type below.</span>
+          <button class="primary" id="btnRunAiOnPhoto">Run AI on Photo</button>
+        </div>
         <img id="snapImg" alt="Captured batch frame" />
+        <div id="photoChips" class="chips"></div>
       </div>
 
       <div id="statusLine" class="status-line">Loading AI model automatically...</div>
@@ -232,7 +241,7 @@
   <script src="https://cdn.jsdelivr.net/npm/@tensorflow-models/coco-ssd@2.2.3/dist/coco-ssd.min.js" onerror="markAiUnavailable('Could not load COCO-SSD script')"></script>
 
   <script>
-    const STORAGE_KEY = "boxscan_ai_auto_v1";
+    const STORAGE_KEY = "boxscan_ai_photo_ai_v1";
     let state = {
       boxes: ["Box 01 - Keep", "Box 02 - Declutter"],
       activeBox: "Box 01 - Keep",
@@ -254,6 +263,7 @@
     const overlayCanvas = document.getElementById("overlayCanvas");
     const snapWrap = document.getElementById("snapWrap");
     const snapImg = document.getElementById("snapImg");
+    const photoChipsEl = document.getElementById("photoChips");
     const statusLine = document.getElementById("statusLine");
     const aiBadge = document.getElementById("aiStatusBadge");
 
@@ -293,7 +303,7 @@
       liveDetectEnabled = false;
       updateAutoButtonLabel();
       setAiBadge("fallback", "AI Unavailable — Manual Ready");
-      setStatus(`${reason}. Manual item entry, photo snap, batching, and voice still work.`);
+      setStatus(`${reason}. You can still use live camera, photo snap, batch queue, and manual item names.`);
     }
 
     async function initCocoModel() {
@@ -319,8 +329,8 @@
           runDetectionLoop();
         }
       } catch (err) {
-        const detail = err && err.message ? ` (${err.message})` : "";
-        markAiUnavailable(`AI model failed to initialize${detail}`);
+        const msg = err && err.message ? err.message : String(err || "unknown error");
+        markAiUnavailable(`AI model failed to initialize: ${msg}`);
       }
     }
 
@@ -333,7 +343,7 @@
       if (attempts < 40) {
         setTimeout(() => waitForScriptsAndInit(attempts + 1), 250);
       } else {
-        markAiUnavailable("AI scripts took too long to load or were blocked");
+        markAiUnavailable("AI model failed to initialize: scripts did not finish loading in time");
       }
     }
 
@@ -383,6 +393,43 @@
       renderBatch();
       speak(`Saved ${count} batch items to ${state.activeBox}`, true);
       setStatus(`Committed ${count} items to "${state.activeBox}".`);
+    }
+
+    async function runAiOnCapturedPhoto(autoAdd = false) {
+      photoChipsEl.innerHTML = "";
+      if (!snapImg.src || snapWrap.style.display === "none") {
+        setStatus("Take or pick a photo first before running AI on a photo.");
+        return;
+      }
+      if (!aiReady || !model) {
+        setStatus("AI model is not ready right now. Tap the photo to type an item name manually.");
+        speak("AI model not available. Please enter the item name manually.", true);
+        return;
+      }
+      setStatus("Analyzing captured photo with AI...");
+      try {
+        const preds = await model.detect(snapImg, 8, 0.4);
+        if (!preds.length) {
+          setStatus("No recognizable objects found in photo. Tap the photo or type an item name below.");
+          speak("No items recognized in photo", true);
+          return;
+        }
+        const labels = preds.map(p => `${p.class} (${Math.round(p.score * 100)}%)`);
+        setStatus(`Photo AI found: ${labels.join(", ")}. Tap a chip to add to batch.`);
+        speak(`Photo shows ${preds.slice(0, 3).map(p => p.class).join(", ")}`, true);
+
+        preds.forEach(p => {
+          if (autoAdd) addToBatch(p.class);
+          const chip = document.createElement("button");
+          chip.className = "chip";
+          chip.textContent = `+ Batch: ${p.class} (${Math.round(p.score * 100)}%)`;
+          chip.onclick = () => addToBatch(p.class);
+          photoChipsEl.appendChild(chip);
+        });
+      } catch (err) {
+        const msg = err && err.message ? err.message : String(err || "unknown error");
+        setStatus(`Could not run AI on photo: ${msg}`);
+      }
     }
 
     async function startCamera() {
@@ -496,16 +543,14 @@
       canvas.width = videoEl.videoWidth;
       canvas.height = videoEl.videoHeight;
       canvas.getContext("2d").drawImage(videoEl, 0, 0);
+      photoChipsEl.innerHTML = "";
       snapImg.src = canvas.toDataURL("image/jpeg", 0.85);
       snapWrap.style.display = "block";
-      setStatus("Frame captured. Tap the image to name/pin an item, or enter a name below.");
+      setStatus("Frame captured. Tap 'Run AI on Photo', tap the photo to name an item, or type below.");
       speak("Frame captured", true);
 
       if (aiReady && model) {
-        try {
-          const preds = await model.detect(canvas, 8, 0.45);
-          preds.forEach(p => addToBatch(p.class));
-        } catch (e) {}
+        await runAiOnCapturedPhoto(true);
       }
     }
 
@@ -596,19 +641,18 @@
     };
     document.getElementById("btnSnapBatch").onclick = snapFrameForBatch;
     document.getElementById("btnPhotoPick").onclick = () => document.getElementById("photoInput").click();
+    document.getElementById("btnRunAiOnPhoto").onclick = () => runAiOnCapturedPhoto(false);
 
     document.getElementById("photoInput").onchange = async (e) => {
       const file = e.target.files && e.target.files[0];
       if (!file) return;
+      photoChipsEl.innerHTML = "";
       const url = URL.createObjectURL(file);
       snapImg.onload = async () => {
         snapWrap.style.display = "block";
-        setStatus("Photo loaded. Tap the image to name/pin an item, or enter a name below.");
+        setStatus("Photo loaded. Tap 'Run AI on Photo', tap the image to name an item, or type below.");
         if (aiReady && model) {
-          try {
-            const preds = await model.detect(snapImg, 8, 0.45);
-            preds.forEach(p => addToBatch(p.class));
-          } catch (err) {}
+          await runAiOnCapturedPhoto(true);
         }
       };
       snapImg.src = url;
